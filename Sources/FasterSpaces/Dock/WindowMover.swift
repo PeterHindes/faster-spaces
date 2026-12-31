@@ -4,10 +4,22 @@ import CoreGraphics
 import Foundation
 
 @_silgen_name("WSMoveBridgedIsAvailable")
-private func windowSpaceMoveAvailable() -> Bool
+private func windowSpaceMoveBridgedAvailable() -> Bool
 
 @_silgen_name("WSMoveBridged")
-private func windowSpaceMove(_ windowID: UInt32, _ spaceID: UInt64) -> Bool
+private func windowSpaceMoveBridged(_ windowID: UInt32, _ spaceID: UInt64) -> Bool
+
+@_silgen_name("WSMoveManagedSpaceIsAvailable")
+private func windowSpaceMoveManagedSpaceAvailable() -> Bool
+
+@_silgen_name("WSMoveManagedSpace")
+private func windowSpaceMoveManagedSpace(_ connection: Int32, _ windowID: UInt32, _ spaceID: UInt64) -> Bool
+
+@_silgen_name("WSMoveCompatIDIsAvailable")
+private func windowSpaceMoveCompatIDAvailable() -> Bool
+
+@_silgen_name("WSMoveCompatID")
+private func windowSpaceMoveCompatID(_ connection: Int32, _ windowID: UInt32, _ spaceID: UInt64) -> Bool
 
 @_silgen_name("_AXUIElementGetWindow")
 private func windowIDForAXElement(_ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>) -> AXError
@@ -22,9 +34,44 @@ private func copySpacesForWindow(
     _ windows: CFArray
 ) -> Unmanaged<CFArray>?
 
+enum WindowMoveBackend: Equatable {
+    case bridged
+    case managedSpace
+    case compatID
+
+    static func available(bridged: Bool, managedSpace: Bool, compatID: Bool) -> [Self] {
+        var backends: [Self] = []
+        if bridged { backends.append(.bridged) }
+        if managedSpace { backends.append(.managedSpace) }
+        if compatID { backends.append(.compatID) }
+        return backends
+    }
+
+    static func move(
+        in order: [Self],
+        issue: (Self) -> Bool,
+        confirm: () -> Bool
+    ) -> Bool {
+        for backend in order where issue(backend) {
+            if confirm() {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 final class WindowMover {
     static var isAvailable: Bool {
-        windowSpaceMoveAvailable()
+        !availableBackends.isEmpty
+    }
+
+    private static var availableBackends: [WindowMoveBackend] {
+        WindowMoveBackend.available(
+            bridged: windowSpaceMoveBridgedAvailable(),
+            managedSpace: windowSpaceMoveManagedSpaceAvailable(),
+            compatID: windowSpaceMoveCompatIDAvailable()
+        )
     }
 
     /// Moves the app's focused (or first non-minimized) window to the active
@@ -55,13 +102,27 @@ final class WindowMover {
             return false
         }
 
-        guard windowSpaceMove(UInt32(target.id), targetSpaceID) else {
-            Log.error("Window-space move backend rejected window \(target.id)")
-            return false
-        }
-
-        guard confirmMove(windowID: target.id, to: targetSpaceID) else {
-            Log.error("Window-space move did not confirm for window \(target.id)")
+        let connection = skyLightMainConnection()
+        let moved = WindowMoveBackend.move(
+            in: Self.availableBackends,
+            issue: { backend in
+                switch backend {
+                case .bridged:
+                    return windowSpaceMoveBridged(UInt32(target.id), targetSpaceID)
+                case .managedSpace:
+                    return connection != 0 &&
+                        windowSpaceMoveManagedSpace(connection, UInt32(target.id), targetSpaceID)
+                case .compatID:
+                    return connection != 0 &&
+                        windowSpaceMoveCompatID(connection, UInt32(target.id), targetSpaceID)
+                }
+            },
+            confirm: {
+                confirmMove(windowID: target.id, to: targetSpaceID)
+            }
+        )
+        guard moved else {
+            Log.error("Window-space move failed or did not confirm for window \(target.id)")
             return false
         }
 

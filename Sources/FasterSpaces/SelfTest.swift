@@ -19,6 +19,7 @@ enum SelfTest {
         testWindowSelection()
         testWindowCatalog()
         testDockClickPolicy()
+        testWindowMoveBackends()
         testVersionComparison()
         testMenuBarSpaceStrip()
         testSettingsLimits()
@@ -149,6 +150,48 @@ enum SelfTest {
         check(decide([.maskShift], .newWindow, tile: stopped) == .passThrough(.applicationNotRunning), "Non-running apps stay native")
         check(decide([.maskShift], .newWindow, tile: nil) == .passThrough(.noTile), "Non-Dock clicks stay native")
         check(policy.decide(isEnabled: false, tile: running, modifiers: [], configuredAction: .newWindow) == .passThrough(.disabled), "Disabled policy passes through")
+    }
+
+    private static func testWindowMoveBackends() {
+        let allBackends = WindowMoveBackend.available(
+            bridged: true,
+            managedSpace: true,
+            compatID: true
+        )
+        check(
+            allBackends == [.bridged, .managedSpace, .compatID],
+            "Window move backends use compatibility order"
+        )
+        check(
+            WindowMoveBackend.available(bridged: false, managedSpace: false, compatID: false).isEmpty,
+            "No window move backends are available"
+        )
+
+        var attempted: [WindowMoveBackend] = []
+        var confirmations = 0
+        let moved = WindowMoveBackend.move(
+            in: allBackends,
+            issue: { backend in
+                attempted.append(backend)
+                return true
+            },
+            confirm: {
+                confirmations += 1
+                return confirmations == 2
+            }
+        )
+        check(
+            moved && attempted == [.bridged, .managedSpace],
+            "An unconfirmed move falls back to the next backend"
+        )
+
+        var confirmed = false
+        let rejected = WindowMoveBackend.move(
+            in: allBackends,
+            issue: { _ in false },
+            confirm: { confirmed = true; return true }
+        )
+        check(!rejected && !confirmed, "Rejected backends do not report a move")
     }
 
     private static func testVersionComparison() {
